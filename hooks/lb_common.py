@@ -923,6 +923,110 @@ def lint_applies(lb: "LB", entry_id: str) -> bool:
     return not since or entry_id[:10] >= since
 
 
+# --------------------------------------------------------------------------- Errata
+# errata.tsv: append-only ledger of statements in (usually closed) documents that later turned out to be wrong,
+# overstated, unsupported or superseded. A closed document is never edited; the erratum is shown wherever the
+# document is read (book banner, read hook, citation check). A status change is a new row with the same id.
+
+ERRATA_HEADER = ["time", "erratum", "entry", "statement", "kind", "correction", "evidence", "status", "by"]
+ERRATA_KINDS = ("wrong", "overstated", "unsupported", "superseded")
+ERRATA_STATUS = ("open", "confirmed", "withdrawn")
+
+
+def errata_file(lb: LB) -> Path:
+    return lb.dir / "errata.tsv"
+
+
+def read_errata(lb: LB) -> dict[str, dict]:
+    """Current state of every erratum: the first row gives the content, later rows with the same id update
+    the non-empty fields (normally `status` and `by`)."""
+    p = errata_file(lb)
+    out: dict[str, dict] = {}
+    if not p.exists():
+        return out
+    lines = p.read_text(errors="replace").splitlines()
+    if not lines:
+        return out
+    head = lines[0].split("\t")
+    for ln in lines[1:]:
+        if not ln.strip():
+            continue
+        row = dict(zip(head, ln.split("\t")))
+        eid = row.get("erratum", "")
+        if not eid:
+            continue
+        if eid in out:
+            out[eid].update({k: v for k, v in row.items() if v})
+        else:
+            out[eid] = row
+    return out
+
+
+def errata_for_entry(lb: LB, entry_id: str) -> list[dict]:
+    return [r for r in read_errata(lb).values()
+            if r.get("entry") == entry_id and r.get("status") != "withdrawn"]
+
+
+def errata_notice(lb: LB, entry_id: str) -> str:
+    """Plain-text notice for an entry with errata ('' if none)."""
+    rows = errata_for_entry(lb, entry_id)
+    if not rows:
+        return ""
+    parts = [f"{r['erratum']} [{r.get('status', 'open')}, {r.get('kind', '')}] "
+             f"\"{r.get('statement', '')}\" -> see {r.get('correction', '') or 'no correction yet'}"
+             for r in sorted(rows, key=lambda r: r["erratum"])]
+    return (f"ERRATA for {entry_id}: this document contains statements that were later found to be wrong or "
+            f"overstated. Read them together with the correction: " + "; ".join(parts))
+
+
+def run_entry(lb: LB, rid: str) -> str:
+    """Entry id a run belongs to (from its provenance), '' if unknown."""
+    pv = lb.runs_dir / rid / "provenance.json"
+    try:
+        d = json.loads(pv.read_text())
+    except (OSError, ValueError):
+        return ""
+    return str(d.get("entry") or d.get("eintrag") or "")
+
+
+def verify_errata(lb: LB) -> list[str]:
+    """(1) every erratum names an existing entry; (2) a closed correction entry (`corrected: X`) has an erratum
+    on X that names it as the correction; (3) an open document that cites a result of a run whose entry carries
+    an erratum must mention the erratum id (so a corrected number does not travel on silently)."""
+    probs: list[str] = []
+    er = read_errata(lb)
+    for r in er.values():
+        if r.get("status") == "withdrawn":
+            continue
+        if not (lb.entries_dir / r.get("entry", "")).is_dir():
+            probs.append(f"errata.tsv: {r['erratum']} names unknown entry {r.get('entry')!r}.")
+    for p in qmd_documents(lb):
+        fm, body, ok = parse_frontmatter(p.read_text(errors="replace"))
+        if not ok:
+            continue
+        me = p.parent.name
+        target = str(fm.get("corrected") or "").strip()
+        status = normalize_status(fm.get("status"))
+        if target and status == "closed":
+            if not any(r.get("entry") == target and r.get("correction") == me and r.get("status") != "withdrawn"
+                       for r in er.values()):
+                probs.append(f"{lb.rel(p)}: corrects {target} but errata.tsv has no erratum on {target} naming "
+                             f"{me} as correction (lb.py erratum add --entry {target} --correction {me} ...).")
+        if status == "closed":
+            continue
+        body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+        for rid in set(re.findall(r"\{\{<\s*(?:result|ergebnis)\s+(R-\d+)", body)):
+            src = run_entry(lb, rid)
+            if not src or src == me:
+                continue
+            for r in errata_for_entry(lb, src):
+                if r["erratum"] not in body:
+                    probs.append(f"{lb.rel(p)}: cites {rid} of entry {src}, which carries erratum {r['erratum']} "
+                                 f"({r.get('kind', '')}: \"{r.get('statement', '')[:80]}\"); mention {r['erratum']} "
+                                 f"in the text or cite the corrected value.")
+    return probs
+
+
 # --------------------------------------------------------------------------- Checking entries
 
 def check_document(lb: LB, path: Path, all_labels: dict[str, str]) -> list[str]:
@@ -1107,6 +1211,7 @@ def full_check(lb: LB, only_changed: bool = True, render: bool = True) -> list[s
     probs.extend(verify_manifest(lb))
     probs.extend(verify_append_only(lb))
     probs.extend(verify_closed_entries(lb))
+    probs.extend(verify_errata(lb))
     with state_tx(lb) as st2:
         st2.setdefault("pruefung_ok", {}).update(passed)
     return probs

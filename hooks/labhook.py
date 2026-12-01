@@ -153,6 +153,9 @@ def on_pre(lb: C.LB, p: dict) -> int:
         cmd = (p.get("tool_input") or {}).get("command", "")
         if re.search(r"lb\.py\s+(schuetze|protect)\b", cmd):
             return blocked(lb, p, "`lb.py protect` may only be run by the human (maintainer only).")
+        if re.search(r"lb\.py\s+erratum\s+(confirm|withdraw)\b", cmd):
+            return blocked(lb, p, "confirming or withdrawing an erratum is for the human maintainer; "
+                                  "agents record errata with `lb.py erratum add` (status open).")
         hit = shell_write_target(cmd, prot)
         if hit:
             return blocked(lb, p, f"the shell command probably modifies the protected path `{hit}`.")
@@ -278,13 +281,35 @@ def on_post(lb: C.LB, p: dict, failed: bool) -> int:
         eid = C.add_event(lb, art, detail, p.get("session_id", ""), key)
         if eid:
             new.append(f"{eid} ({C.event_label(art)}: {detail})")
+    notes = []
     if new:
         n_open = len(C.open_events(lb))
-        emit_context("PostToolUseFailure" if failed else "PostToolUse",
-                     "Lab notebook: new events that must be documented " + "; ".join(new) +
+        notes.append("Lab notebook: new events that must be documented " + "; ".join(new) +
                      f". Open events in total: {n_open}. Document them via `events:` "
                      f"(or `discarded:` with a reason) in the frontmatter of an entry.")
+    if not failed:
+        notes.extend(errata_notes(lb, p))
+    if notes:
+        emit_context("PostToolUseFailure" if failed else "PostToolUse", " ".join(notes))
     return 0
+
+
+def errata_notes(lb: C.LB, p: dict) -> list[str]:
+    """Errata of every entry whose document was just read (Read tool, or a shell command naming its file), so
+    that a later correction is seen whenever the original is read. Closed entries are never edited."""
+    tool = p.get("tool_name", "")
+    texts = []
+    if tool == "Read":
+        texts.append(tool_path(p) or "")
+    elif tool == "Bash":
+        texts.append((p.get("tool_input") or {}).get("command", ""))
+    else:
+        return []
+    ents = lb.entries_dir.name
+    ids = set()
+    for t in texts:
+        ids.update(re.findall(re.escape(ents) + r"/([^/\s'\"]+)/entry\.qmd", t))
+    return [n for n in (C.errata_notice(lb, i) for i in sorted(ids)) if n]
 
 
 # --------------------------------------------------------------------------- stop

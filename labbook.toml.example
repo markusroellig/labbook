@@ -18,6 +18,7 @@ protected = [
   # notebook infrastructure -- keep these
   "labbook/conventions.qmd",
   "labbook/results.tsv",
+  "labbook/errata.tsv",
   "labbook/_state/events.jsonl",
   "labbook/_trace/**",
   "labbook/runs/**",
@@ -39,6 +40,7 @@ protected = [
 # committed content is a prefix of the current content.
 append_only = [
   "labbook/results.tsv",
+  "labbook/errata.tsv",
   "labbook/_state/events.jsonl",
   "labbook/_trace/**",
   "labbook/runs/**",

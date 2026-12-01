@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Errata ledger (`errata.tsv`, protected and append-only) and `lb.py erratum add|confirm|withdraw`: a statement
+  in a closed entry that later turns out to be wrong is recorded without editing the entry, and the correction is
+  shown wherever the original is read — a warning box in the book, a notice attached by the PostToolUse hook when
+  an agent reads `entry.qmd` (Read tool or shell), a check failure when an open entry cites a result of an entry
+  with errata without naming the erratum, and a check failure when a closed correction entry (`corrected: X`) has
+  no erratum on X. `confirm`/`withdraw` are blocked for agents (maintainer only). See docs/ERRATA.md.
+
 ## 0.2.0 – 2026-09-25
 
 First release prepared for use outside the project it came from.

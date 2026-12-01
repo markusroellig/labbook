@@ -318,6 +318,38 @@ def cmd_result(lb: C.LB, a) -> None:
 
 # --------------------------------------------------------------------------- check, events
 
+def cmd_erratum(lb: C.LB, a) -> None:
+    """errata.tsv: add an erratum to a (usually closed) entry, or change its status (confirm/withdraw are for
+    the human maintainer; the hook blocks them for agents). Closed entries are never edited."""
+    f = C.errata_file(lb)
+    er = C.read_errata(lb)
+    by = a.by or getpass.getuser()
+    if a.action == "add":
+        if not (lb.entries_dir / a.entry).is_dir():
+            die(f"unknown entry {a.entry}")
+        if a.kind not in C.ERRATA_KINDS:
+            die(f"--kind must be one of {', '.join(C.ERRATA_KINDS)}")
+        if not a.statement.strip() or not a.evidence.strip():
+            die("--statement (quoted from the entry) and --evidence are required")
+        eid = C.next_id(list(er), "ER")
+        row = {"time": C.now_iso(), "erratum": eid, "entry": a.entry, "statement": a.statement,
+               "kind": a.kind, "correction": a.correction or "", "evidence": a.evidence,
+               "status": "open", "by": by}
+    else:
+        if a.id not in er:
+            die(f"unknown erratum {a.id}")
+        row = {"time": C.now_iso(), "erratum": a.id, "status": "confirmed" if a.action == "confirm" else "withdrawn",
+               "by": by, "evidence": a.reason or ""}
+    with C.locked(f):
+        new = not f.exists() or f.stat().st_size == 0
+        with open(f, "a") as fh:
+            if new:
+                fh.write("\t".join(C.ERRATA_HEADER) + "\n")
+            fh.write("\t".join(str(row.get(k, "")).replace("\t", " ").replace("\n", " ")
+                               for k in C.ERRATA_HEADER) + "\n")
+    print(f"{row['erratum']} {row['status']}")
+
+
 def cmd_check(lb: C.LB, a) -> None:
     probs = C.full_check(lb, only_changed=not a.all, render=not a.no_render)
     if probs:
@@ -511,7 +543,17 @@ def doc_block(lb: C.LB, d: dict, gen_dir: Path) -> str:
         if d["closed"]:
             meta.append(f"end {fmt_time(d['closed'])}")
     rel_prefix = os.path.relpath(p.parent, gen_dir).replace(os.sep, "/") + "/"
-    return (f"### {title}\n\n*" + " · ".join(meta) + "*\n\n" + demote(d["body"], 2, rel_prefix).strip() + "\n")
+    banner = ""
+    if d["kind"] == "entry":
+        rows = C.errata_for_entry(lb, p.parent.name)
+        if rows:
+            items = "\n".join(f"* **{r['erratum']}** ({r.get('status', 'open')}, {r.get('kind', '')}): "
+                              f"\"{r.get('statement', '')}\" — see `{r.get('correction', '') or 'pending'}`. "
+                              f"{r.get('evidence', '')}" for r in sorted(rows, key=lambda r: r["erratum"]))
+            banner = ("::: {.callout-warning}\n## Errata — read before using this entry\n\n" + items +
+                      "\n:::\n\n")
+    return (f"### {title}\n\n*" + " · ".join(meta) + "*\n\n" + banner +
+            demote(d["body"], 2, rel_prefix).strip() + "\n")
 
 
 def generate_book_sources(lb: C.LB) -> list[tuple[str, list[str]]]:
@@ -651,6 +693,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reference", "--referenz", dest="reference", default="", help="reference value")
     p.add_argument("--status", required=True, choices=["keep", "discard", "info"])
     p.add_argument("--description", "--beschreibung", dest="description", required=True, help="what the number means")
+    p = sub.add_parser("erratum", help="add an erratum to an entry (add) or change its status (confirm/withdraw: maintainer)")
+    p.add_argument("action", choices=["add", "confirm", "withdraw"])
+    p.add_argument("id", nargs="?", default="", help="erratum id (confirm/withdraw)")
+    p.add_argument("--entry", default="", help="entry that contains the statement")
+    p.add_argument("--statement", default="", help="the statement, quoted from the entry")
+    p.add_argument("--kind", default="wrong", help="wrong | overstated | unsupported | superseded")
+    p.add_argument("--correction", default="", help="correcting entry id or report path")
+    p.add_argument("--evidence", default="", help="what shows it (code line, run, data, calculation)")
+    p.add_argument("--reason", default="", help="confirm/withdraw: one-line reason")
+    p.add_argument("--by", default="", help="who records it (default: user name)")
     p = sub.add_parser("check", aliases=["pruefe"], help="run all checks (as the Stop hook does)")
     p.add_argument("--all", "--alle", dest="all", action="store_true", help="check all documents, not only changed ones")
     p.add_argument("--no-render", "--ohne-render", dest="no_render", action="store_true",
@@ -685,7 +737,7 @@ def main() -> None:
         root = C.repo_root(Path.cwd())
     lb = C.LB(root)
     {"new": cmd_new, "close": cmd_close, "session": cmd_session, "run": cmd_run, "result": cmd_result, "check": cmd_check,
-     "events": cmd_events, "trace-stats": cmd_trace, "book": cmd_book,
+     "erratum": cmd_erratum, "events": cmd_events, "trace-stats": cmd_trace, "book": cmd_book,
      "protect": cmd_protect, "preflight": cmd_preflight}[cmd](lb, a)
 
 

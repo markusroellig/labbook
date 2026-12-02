@@ -938,8 +938,9 @@ def errata_file(lb: LB) -> Path:
 
 
 def read_errata(lb: LB) -> dict[str, dict]:
-    """Current state of every erratum: the first row gives the content, later rows with the same id update
-    the non-empty fields (normally `status` and `by`)."""
+    """Current state of every erratum: the first row gives the content; a later row with the same id is a status
+    change and sets only `status`, `by` and `status_note` (its `evidence` column carries the reason of the
+    confirmation or withdrawal; it never replaces the evidence of the erratum itself)."""
     p = errata_file(lb)
     out: dict[str, dict] = {}
     if not p.exists():
@@ -956,7 +957,11 @@ def read_errata(lb: LB) -> dict[str, dict]:
         if not eid:
             continue
         if eid in out:
-            out[eid].update({k: v for k, v in row.items() if v})
+            for k in ("status", "by"):
+                if row.get(k):
+                    out[eid][k] = row[k]
+            if row.get("evidence"):
+                out[eid]["status_note"] = row["evidence"]
         else:
             out[eid] = row
     return out
@@ -974,6 +979,9 @@ def errata_notice(lb: LB, entry_id: str) -> str:
         return ""
     parts = [f"{r['erratum']} [{r.get('status', 'open')}, {r.get('kind', '')}] "
              f"\"{r.get('statement', '')}\" -> see {r.get('correction', '') or 'no correction yet'}"
+             f" (evidence: {r.get('evidence', '')}"
+             + (f"; {r.get('status', '')} by {r.get('by', '')}: {r['status_note']}" if r.get("status_note") else "")
+             + ")"
              for r in sorted(rows, key=lambda r: r["erratum"])]
     return (f"ERRATA for {entry_id}: this document contains statements that were later found to be wrong or "
             f"overstated. Read them together with the correction: " + "; ".join(parts))

@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- Errata ledger (`errata.tsv`, protected and append-only) and `lb.py erratum add|confirm|withdraw`: a statement
+  in a closed entry that later turns out to be wrong is recorded without editing the entry, and the correction is
+  shown wherever the original is read — a warning box in the book, a notice attached by the PostToolUse hook when
+  an agent reads `entry.qmd` (Read tool or shell), a check failure when an open entry cites a result of an entry
+  with errata without naming the erratum, and a check failure when a closed correction entry (`corrected: X`) has
+  no erratum on X. `confirm`/`withdraw` are blocked for agents (maintainer only). See docs/ERRATA.md.
+- Abbreviation rule: every entry, summary and audit defines the run names, tags and labels it uses in
+  a section "Abbreviations" (conventions, skill, and the entry, summary and audit templates). Existing
+  documents are not affected; the checker does not require the section.
 - Two entry lint rules (errors in `lb.py check` and the Stop hook, applied to `entry.qmd`): (1) a Markdown image
   `![..](fig/<name>.pdf|png|svg|jpg)` with an explicit extension (write `fig/<name>` so Quarto picks png for HTML,
   pdf for PDF; opt out per line with `<!-- lint: allow-extension -->`); (2) the TeX font switches `\rm \bf \it \sl
@@ -28,12 +37,6 @@
 - `lb.py result --value -7e-05`: negative values in exponent notation were taken for an option by
   argparse's narrow negative-number matcher; the `result` subparser now accepts them (`--value=X` keeps
   working).
-- Errata ledger (`errata.tsv`, protected and append-only) and `lb.py erratum add|confirm|withdraw`: a statement
-  in a closed entry that later turns out to be wrong is recorded without editing the entry, and the correction is
-  shown wherever the original is read — a warning box in the book, a notice attached by the PostToolUse hook when
-  an agent reads `entry.qmd` (Read tool or shell), a check failure when an open entry cites a result of an entry
-  with errata without naming the erratum, and a check failure when a closed correction entry (`corrected: X`) has
-  no erratum on X. `confirm`/`withdraw` are blocked for agents (maintainer only). See docs/ERRATA.md.
 
 ## 0.2.0 – 2026-09-25
 

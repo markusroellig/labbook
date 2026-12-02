@@ -3,6 +3,31 @@
 ## Unreleased
 
 ### Added
+- Two entry lint rules (errors in `lb.py check` and the Stop hook, applied to `entry.qmd`): (1) a Markdown image
+  `![..](fig/<name>.pdf|png|svg|jpg)` with an explicit extension (write `fig/<name>` so Quarto picks png for HTML,
+  pdf for PDF; opt out per line with `<!-- lint: allow-extension -->`); (2) the TeX font switches `\rm \bf \it \sl
+  \sc \tt` in inline/display math and raw LaTeX blocks (undefined in xelatex/scrartcl with unicode-math; use
+  `\mathrm{}`, `\mathbf{}`, `\mathit{}`). Code blocks, inline code and HTML comments are ignored.
+- `lb.py check --since DATE` / `[check] lint_since = "YYYY-MM-DD"`: apply these two rules only to entries whose id
+  starts with a date >= DATE, so closed (immutable) entries can be grandfathered.
+- `lb.py commit [ENTRY_OR_PATH …] -F MSGFILE [--ledger] [--no-push] [--dry-run]`: commits exactly the named
+  entries or notebook paths through a private index (write-tree/commit-tree/update-ref) under a machine-wide
+  lock, then fast-forwards to origin and pushes. Several agents in one notebook clone no longer sweep each
+  other's staged files into their commits (index race seen 2026-10-20).
+- `[trace] rotate_mb` (default 50): a session trace above this size continues in `<stem>_p2.jsonl`,
+  `_p3.jsonl` …; the mapping is advanced once under the state lock even with concurrent hook processes.
+  A 107 MB trace had exceeded GitHub's 100 MB file limit and blocked every push (2026-10-20).
+
+### Changed
+- Render cache: the Stop hook keys re-rendering on a content hash (document text, referenced figures and
+  data files, cited ledger rows and provenance, shortcode filter, `_quarto.yml`, format, Quarto version)
+  instead of the mtime of `entry.qmd`. Pulls, checkouts and frontmatter edits without a content change no
+  longer trigger xelatex; a changed figure now does; a missing output file forces a render.
+
+### Fixed
+- `lb.py result --value -7e-05`: negative values in exponent notation were taken for an option by
+  argparse's narrow negative-number matcher; the `result` subparser now accepts them (`--value=X` keeps
+  working).
 - Errata ledger (`errata.tsv`, protected and append-only) and `lb.py erratum add|confirm|withdraw`: a statement
   in a closed entry that later turns out to be wrong is recorded without editing the entry, and the correction is
   shown wherever the original is read — a warning box in the book, a notice attached by the PostToolUse hook when

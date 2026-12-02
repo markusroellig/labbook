@@ -670,6 +670,20 @@ def truncate_value(v, limit: int):
     return {"gekuerzt": s[:limit], "laenge": len(s), "sha256": hashlib.sha256(s.encode()).hexdigest()}
 
 
+def rotate_trace(lb: LB, session_id: str, p: Path) -> Path:
+    """Start the next part file of a session trace: <stem>.jsonl -> <stem>_p2.jsonl -> <stem>_p3.jsonl ...
+    GitHub refuses files over 100 MB; a long session's trace crossed that on 2026-10-20 (session 6cd2aea8,
+    107 MB) and blocked every push of the notebook. The mapping is updated under the state lock and only if
+    it still points at `p`, so concurrent hook processes rotate once."""
+    with state_tx(lb) as st:
+        mp = st.setdefault("trace_dateien", {})
+        if mp.get(session_id) != p.name:
+            return lb.trace_dir / mp[session_id]
+        m = re.fullmatch(r"(.*?)(?:_p(\d+))?\.jsonl", p.name)
+        mp[session_id] = f"{m.group(1)}_p{int(m.group(2) or 1) + 1}.jsonl"
+        return lb.trace_dir / mp[session_id]
+
+
 def append_trace(lb: LB, payload: dict) -> None:
     tcfg = lb.cfg.get("trace", {})
     limit = int(tcfg.get("max_chars", 4000))
@@ -683,7 +697,12 @@ def append_trace(lb: LB, payload: dict) -> None:
             rec[k] = truncate_value(v, limit)
         elif k != "transcript_path":
             rec[k] = v
-    p = trace_path(lb, payload.get("session_id", ""))
+    sid = payload.get("session_id", "")
+    p = trace_path(lb, sid)
+    # [trace] rotate_mb (default 50): a session trace larger than this starts a new part file
+    rotate_bytes = int(float(tcfg.get("rotate_mb", tcfg.get("rotieren_mb", 50))) * 1e6)
+    if p.exists() and p.stat().st_size >= rotate_bytes:
+        p = rotate_trace(lb, sid, p)
     with locked(p):
         with open(p, "a") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -830,6 +849,78 @@ def verify_closed_entries(lb: LB) -> list[str]:
         if strip(head) != strip(p.read_text(errors="replace")):
             probs.append(f"Closed document modified: {rel} (correct it in a new entry with `corrected:`)")
     return probs
+
+
+# --------------------------------------------------------------------------- Lint rules for entry text
+
+FIG_EXT_RE = re.compile(r"!\[[^\]]*\]\(\s*(fig/[^)\s]*\.(?:pdf|png|svg|jpg))(?:\s+[^)]*)?\)", re.I)
+FIG_EXT_OPTOUT = "lint: allow-extension"
+TEX_SWITCH_RE = re.compile(r"\\(?:rm|bf|it|sl|sc|tt)(?![A-Za-z@])")
+_MATH_RE = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)"
+                      r"|(?<![\\$])\$(?![\s$])((?:[^$\\\n]|\\.)+?)(?<![\s\\])\$(?!\d)", re.S)
+
+
+def lint_figure_extensions(body: str) -> list[str]:
+    """Targets of `![..](fig/x.ext)` with an explicit image extension (not in code, no opt-out comment on the line)."""
+    out = []
+    in_fence = False
+    for line in body.splitlines():
+        if re.match(r"\s*(```|~~~)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence or FIG_EXT_OPTOUT in line:
+            continue
+        line = re.sub(r"`[^`\n]*`", "", line)
+        out += [m.group(1) for m in FIG_EXT_RE.finditer(line)]
+    return out
+
+
+def lint_tex_switches(body: str) -> list[str]:
+    """Undefined two-letter font switches (\\rm \\bf \\it \\sl \\sc \\tt) in inline/display math and in raw LaTeX
+    blocks; ordinary code blocks, inline code and HTML comments are ignored."""
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    regions: list[str] = []
+    kept: list[str] = []
+    lines = body.splitlines()
+    i = 0
+    while i < len(lines):
+        m = re.match(r"\s*(```+|~~~+)\s*(\{=latex\}|\{=tex\})?", lines[i])
+        if m:
+            fence, raw = m.group(1), m.group(2)
+            i += 1
+            block = []
+            while i < len(lines) and not lines[i].strip().startswith(fence):
+                block.append(lines[i])
+                i += 1
+            if raw:
+                regions.append("\n".join(block))
+        else:
+            kept.append(lines[i])
+        i += 1
+    text = re.sub(r"`[^`\n]*`", "", "\n".join(kept))
+    for m in _MATH_RE.finditer(text):
+        regions.append(next(g for g in m.groups() if g is not None))
+    found = []
+    for r in regions:
+        found += TEX_SWITCH_RE.findall(r)
+    return sorted(set(found))
+
+
+def lint_entry_text(rel: str, body: str) -> list[str]:
+    probs = [f"{rel}: figure reference carries an explicit extension ({t}); write fig/<name> without extension so "
+             f"Quarto picks png for HTML and pdf for PDF (default-image-extension). "
+             f"Genuine PDF-only embeds: add `<!-- {FIG_EXT_OPTOUT} -->` on the same line."
+             for t in lint_figure_extensions(body)]
+    probs += [f"{rel}: TeX font switch {t} in math is undefined in the notebook LaTeX class (xelatex/scrartcl with "
+              f"unicode-math?): use \\mathrm{{…}}, \\mathbf{{…}}, \\mathit{{…}}." for t in lint_tex_switches(body)]
+    return probs
+
+
+def lint_applies(lb: "LB", entry_id: str) -> bool:
+    """Grandfathering: with `[check] lint_since = "YYYY-MM-DD"` (or `lb.py check --since DATE`) the lint rules
+    only apply to entries whose directory name starts with a date >= that date."""
+    since = str(lb.cfg.get("check", {}).get("lint_since", "") or "")
+    return not since or entry_id[:10] >= since
 
 
 # --------------------------------------------------------------------------- Errata
@@ -987,6 +1078,8 @@ def check_document(lb: LB, path: Path, all_labels: dict[str, str]) -> list[str]:
         for k, why in v.items():
             if not str(why).strip():
                 probs.append(f"{rel}: `discarded: {k}` without a reason.")
+    if is_entry and lint_applies(lb, path.parent.name):
+        probs.extend(lint_entry_text(rel, body))
     body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
     for rid in set(re.findall(r"\{\{<\s*(?:prov|run-param|result|lauf-param|ergebnis)\s+(R-\d+)", body)):
         if not (lb.runs_dir / rid / "provenance.json").exists():
@@ -1028,9 +1121,69 @@ def render_check(lb: LB, path: Path, fmt: str) -> str | None:
     return f"{lb.rel(path)}: rendering to {fmt} failed: {msg}"
 
 
+def render_key(lb: LB, path: Path, fmt: str) -> str:
+    """Content key of a rendered document (render cache, 2026-10-21): SHA-256 over everything that reaches the
+    output — the document text, the files it references (figures incl. their .pdf/.png twins, data files), the
+    ledger rows of the runs it cites, the shortcode filter, the Quarto configuration, the output format and the
+    Quarto version. Replaces the mtime key: a `git pull` or a frontmatter edit that leaves the content unchanged no
+    longer forces a re-render, while a changed figure or ledger row does."""
+    h = hashlib.sha256()
+
+    def add(tag: str, data: bytes) -> None:
+        h.update(tag.encode()); h.update(b"\0"); h.update(data); h.update(b"\0")
+
+    text = path.read_text(errors="replace")
+    add("doc", text.encode())
+    add("fmt", fmt.encode())
+    body = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    refs: set[Path] = set()
+    for m in re.finditer(r"!\[[^\]]*\]\(([^)\s]+)\)", body):
+        t = m.group(1)
+        if re.match(r"^[a-z]+://", t):
+            continue
+        base = path.parent / t
+        refs.update([base, base.with_suffix(".pdf"), base.with_suffix(".png")])
+    for m in re.finditer(r"\{\{<\s*include\s+([^\s>]+)", body):
+        refs.add(path.parent / m.group(1))
+    for f in sorted(refs):
+        if f.is_file():
+            add("ref:" + f.name, f.read_bytes())
+    runs = set(re.findall(r"\{\{<\s*(?:prov|run-param|result|lauf-param|ergebnis)\s+(R-\d+)", body))
+    if runs and lb.results.exists():
+        for line in lb.results.read_text(errors="replace").splitlines():
+            f = line.split("\t")
+            if len(f) > 1 and f[1] in runs:
+                add("ledger", line.encode())
+        for rid in sorted(runs):
+            prov = lb.runs_dir / rid / "provenance.json"
+            if prov.exists():
+                add("prov:" + rid, prov.read_bytes())
+    for extra in sorted([*lb.dir.glob("_extensions/*/*.lua"), *lb.dir.glob("_extensions/*/_extension.yml"),
+                         lb.dir / "_quarto.yml"]):
+        if extra.is_file():
+            add("cfg:" + lb.rel(extra), extra.read_bytes())
+    add("quarto", (shutil.which("quarto") or "") .encode() + b":" + _quarto_version().encode())
+    return h.hexdigest()
+
+
+_QUARTO_VERSION: str | None = None
+
+
+def _quarto_version() -> str:
+    global _QUARTO_VERSION
+    if _QUARTO_VERSION is None:
+        try:
+            r = subprocess.run(["quarto", "--version"], capture_output=True, text=True, timeout=30)
+            _QUARTO_VERSION = (r.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
+            _QUARTO_VERSION = "unknown"
+    return _QUARTO_VERSION
+
+
 def full_check(lb: LB, only_changed: bool = True, render: bool = True) -> list[str]:
-    """All checks. only_changed: only documents changed since the last successful check are
-    checked for content and by rendering."""
+    """All checks. only_changed: only documents whose render key changed since the last successful check are
+    checked for content and by rendering (render cache: the key covers the text, referenced files, cited ledger
+    rows, filter, configuration and Quarto version; a touched but unchanged file is not re-rendered)."""
     probs: list[str] = []
     st = load_state(lb)
     last_ok = st.get("pruefung_ok", {})
@@ -1039,8 +1192,9 @@ def full_check(lb: LB, only_changed: bool = True, render: bool = True) -> list[s
     passed = {}
     for p in qmd_documents(lb):
         rel = lb.rel(p)
-        mtime = p.stat().st_mtime
-        changed = last_ok.get(rel) != mtime
+        key = render_key(lb, p, fmt)
+        out = p.with_suffix("." + ("pdf" if fmt == "pdf" else "html"))
+        changed = last_ok.get(rel) != key or (fmt != "off" and not out.exists())
         doc_probs = check_document(lb, p, labels)
         if doc_probs:
             if changed or not only_changed:
@@ -1051,7 +1205,7 @@ def full_check(lb: LB, only_changed: bool = True, render: bool = True) -> list[s
             if err:
                 probs.append(err)
                 continue
-        passed[rel] = mtime
+        passed[rel] = key
     for e in open_events(lb):
         probs.append(f"Event {e['id']} ({event_label(e['art'])}: {e['detail']}) is not documented.")
     probs.extend(verify_manifest(lb))

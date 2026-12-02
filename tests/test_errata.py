@@ -64,3 +64,15 @@ def test_book_shows_banner(project):
     project.lb("book", "--no-render")
     gen = "\n".join(p.read_text() for p in project.nb.rglob("*.qmd") if "_generated" in p.parts or "_generiert" in p.parts)
     assert "Errata — read before using this entry" in gen and "floor below 0.1 %" in gen
+
+
+def test_confirmation_reason_does_not_replace_evidence(project):
+    orig = new_entry(project, "aperture")
+    close(project, orig)
+    project.lb("erratum", "add", "--entry", orig.parent.name, "--statement", "aperture 8.98e-8 sr",
+               "--kind", "wrong", "--evidence", "FITS header says 2.56e-8 sr")
+    project.lb("erratum", "confirm", "ER-0001", "--reason", "checked")
+    rel = f"{project.nb.name}/entries/{orig.parent.name}/entry.qmd"
+    out = project.hook("post", {"hook_event_name": "PostToolUse", "tool_name": "Read",
+                                "tool_input": {"file_path": str(project.root / rel)}, "tool_response": {}})
+    assert "confirmed" in out.stdout and "FITS header says 2.56e-8 sr" in out.stdout and "checked" in out.stdout

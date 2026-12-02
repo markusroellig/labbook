@@ -552,7 +552,10 @@ def doc_block(lb: C.LB, d: dict, gen_dir: Path) -> str:
         if rows:
             items = "\n".join(f"* **{r['erratum']}** ({r.get('status', 'open')}, {r.get('kind', '')}): "
                               f"\"{r.get('statement', '')}\" — see `{r.get('correction', '') or 'pending'}`. "
-                              f"{r.get('evidence', '')}" for r in sorted(rows, key=lambda r: r["erratum"]))
+                              f"{r.get('evidence', '')}"
+                              + (f" *({r.get('status', '')} by {r.get('by', '')}: {r['status_note']})*"
+                                 if r.get("status_note") else "")
+                              for r in sorted(rows, key=lambda r: r["erratum"]))
             banner = ("::: {.callout-warning}\n## Errata — read before using this entry\n\n" + items +
                       "\n:::\n\n")
     return (f"### {title}\n\n*" + " · ".join(meta) + "*\n\n" + banner +

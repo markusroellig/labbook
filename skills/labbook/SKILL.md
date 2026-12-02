@@ -64,6 +64,10 @@ Read equations off the code, do not supplement them from textbook knowledge.
 
 **Conventions** from `labbook/conventions.qmd`. Mark deviations explicitly.
 
+**Define abbreviations.** Every run name, configuration tag, decision or defect label and compact
+parameter notation used in an entry, summary or audit is defined in its section "Abbreviations",
+one line each – even if another entry already defines it.
+
 **Labels** with slug prefix: `{#fig-<slug>-name}`, `{#eq-<slug>-name}`; reference with
 `@fig-<slug>-name`. The reference generates the prefix itself ("Fig. 4.1", "Eq. 4.1") – do not
 write an additional "Fig." in front of it.
@@ -80,6 +84,16 @@ and submit it to the human for decision.
 
 **Immutability.** Entries with `status: closed` are not changed any more.
 Correction as a new entry with `corrected: <old-id>`. `reviewed_by` is set only by the human.
+
+## Errata (corrections of closed entries)
+
+Closed entries are never edited. When a statement in one turns out to be wrong, overstated, unsupported or
+superseded, record it at once with the notebook tool: `erratum add --entry <id> --statement "<quoted>" --kind wrong
+--correction <correcting entry or report> --evidence "<what shows it>"` (status `open`; only the human confirms or
+withdraws). A correction entry (`corrected: <id>`) cannot be closed without such an erratum. The erratum then
+appears wherever the original is read: a warning box in the book, a notice when an agent reads the entry, and a
+check failure when a new entry cites a result of the corrected entry without naming the erratum. When such a
+notice appears, use the corrected statement, not the original.
 
 ## Documenting events
 

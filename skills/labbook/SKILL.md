@@ -85,6 +85,16 @@ and submit it to the human for decision.
 **Immutability.** Entries with `status: closed` are not changed any more.
 Correction as a new entry with `corrected: <old-id>`. `reviewed_by` is set only by the human.
 
+## Errata (corrections of closed entries)
+
+Closed entries are never edited. When a statement in one turns out to be wrong, overstated, unsupported or
+superseded, record it at once with the notebook tool: `erratum add --entry <id> --statement "<quoted>" --kind wrong
+--correction <correcting entry or report> --evidence "<what shows it>"` (status `open`; only the human confirms or
+withdraws). A correction entry (`corrected: <id>`) cannot be closed without such an erratum. The erratum then
+appears wherever the original is read: a warning box in the book, a notice when an agent reads the entry, and a
+check failure when a new entry cites a result of the corrected entry without naming the erratum. When such a
+notice appears, use the corrected statement, not the original.
+
 ## Documenting events
 
 Every reported `E-NNNN` appears in the frontmatter of an entry or a session file:

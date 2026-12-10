@@ -39,6 +39,7 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
 
 ENTRY_FILE = "entry.qmd"
+REPORT_FILE = "report.qmd"     # frozen copy of a report (lb.py report add), one directory per report
 STATUS_VALUES = {"open", "closed", "discarded"}
 VERDICT_VALUES = {"", "confirmed", "refuted", "undecided", "not-applicable"}
 # Mandatory level-2 headings of an entry: (English prefix, German prefix), in the required order.
@@ -238,6 +239,7 @@ class LB:
         self.runs_dir = self.dir / "runs"
         self.entries_dir = self.dir / ("eintraege" if L else "entries")
         self.sessions_dir = self.dir / "sessions"
+        self.reports_dir = self.dir / ("berichte" if L else "reports")   # created by the first `report add`
         self.results = self.dir / "results.tsv"
         self.events_file = self.state_dir / "events.jsonl"
         self.error_log = self.state_dir / ("hook-fehler.log" if L else "hook-errors.log")
@@ -997,6 +999,47 @@ def run_entry(lb: LB, rid: str) -> str:
     return str(d.get("entry") or d.get("eintrag") or "")
 
 
+def report_documents(lb: LB) -> list[Path]:
+    """The frozen report copies of the notebook (`lb.py report add`), oldest first."""
+    return sorted(lb.reports_dir.glob(f"*/{REPORT_FILE}")) if lb.reports_dir.is_dir() else []
+
+
+def reports_for_entry(lb: LB, entry_id: str) -> list[tuple[str, str]]:
+    """(report id, title) of every report that names the entry in its `entries` list."""
+    out = []
+    for p in report_documents(lb):
+        fm, _, ok = parse_frontmatter(p.read_text(errors="replace"))
+        if ok and entry_id in (fm.get("entries") or []):
+            out.append((p.parent.name, str(fm.get("title") or p.parent.name)))
+    return out
+
+
+def verify_reports(lb: LB) -> list[str]:
+    """Reports are frozen copies: a committed report must not change in the working copy (a later version is added
+    as a new report with `replaces`), and the entries and the report it names must exist. Reports are not rendered
+    or linted by the check (they are not written under the entry rules); they appear in the book only."""
+    probs = []
+    ids = {p.parent.name for p in report_documents(lb)}
+    for p in report_documents(lb):
+        rel = lb.rel(p)
+        text = p.read_text(errors="replace")
+        fm, _, ok = parse_frontmatter(text)
+        if not ok:
+            probs.append(f"{rel}: frontmatter missing or not terminated (---).")
+            continue
+        head = git_head_content(lb, rel)
+        if head is not None and head != text:
+            probs.append(f"Report modified: {rel} (reports are frozen; add the new version with "
+                         f"`lb.py report add --replaces {p.parent.name}`)")
+        for e in fm.get("entries") or []:
+            if not (lb.entries_dir / str(e)).is_dir():
+                probs.append(f"{rel}: entry `{e}` named in `entries` does not exist.")
+        rep = str(fm.get("replaces") or "")
+        if rep and rep not in ids:
+            probs.append(f"{rel}: report `{rep}` named in `replaces` does not exist.")
+    return probs
+
+
 def verify_errata(lb: LB) -> list[str]:
     """(1) every erratum names an existing entry; (2) a closed correction entry (`corrected: X`) has an erratum
     on X that names it as the correction; (3) an open document that cites a result of a run whose entry carries
@@ -1220,6 +1263,7 @@ def full_check(lb: LB, only_changed: bool = True, render: bool = True) -> list[s
     probs.extend(verify_append_only(lb))
     probs.extend(verify_closed_entries(lb))
     probs.extend(verify_errata(lb))
+    probs.extend(verify_reports(lb))
     with state_tx(lb) as st2:
         st2.setdefault("pruefung_ok", {}).update(passed)
     return probs

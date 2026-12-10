@@ -85,6 +85,13 @@ and submit it to the human for decision.
 **Immutability.** Entries with `status: closed` are not changed any more.
 Correction as a new entry with `corrected: <old-id>`. `reviewed_by` is set only by the human.
 
+## Reports
+
+A dated result or decision report (summary, review, design note, handover) that you wrote as a file is also stored
+in the notebook: `python3 tools/lb.py report add <file> --entries <ids of the entries it is based on>`. The file
+stays the working copy; the notebook copy is frozen (a later version: `--replaces <report id>`). Not for generated
+status tables or working material. See docs/REPORTS.md of the framework.
+
 ## Errata (corrections of closed entries)
 
 Closed entries are never edited. When a statement in one turns out to be wrong, overstated, unsupported or

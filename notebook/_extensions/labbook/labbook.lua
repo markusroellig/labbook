@@ -49,26 +49,34 @@ local function run_param(args)
 end
 
 -- results.tsv columns (ledger format): lauf = run, art = kind, metrik = metric, wert = value, einheit = unit
-local function result(args)
-  local id = pandoc.utils.stringify(args[1])
-  local metric = pandoc.utils.stringify(args[2])
+-- The ledger is read once per pandoc process (one book chapter or one entry), not once per shortcode.
+local ledger = nil
+local function load_ledger()
   local f = io.open(root() .. "/results.tsv", "r")
-  if not f then return missing("results.tsv missing") end
-  local header, value, unit = nil, nil, ""
+  if not f then return nil end
+  local t, header = {}, nil
   for line in f:lines() do
     local cols = split_tab(line)
     if not header then
       header = {}
       for i, name in ipairs(cols) do header[name] = i end
-    elseif cols[header["art"]] == "ergebnis" and cols[header["lauf"]] == id
-           and cols[header["metrik"]] == metric then
-      value, unit = cols[header["wert"]], cols[header["einheit"]] or ""
+    elseif cols[header["art"]] == "ergebnis" then
+      t[cols[header["lauf"]] .. "\t" .. cols[header["metrik"]]] = {cols[header["wert"]], cols[header["einheit"]] or ""}
     end
   end
   f:close()
-  if not value then return missing("result " .. metric .. " missing for " .. id) end
-  if unit ~= "" then return pandoc.Str(value .. " " .. unit) end
-  return pandoc.Str(value)
+  return t
+end
+
+local function result(args)
+  local id = pandoc.utils.stringify(args[1])
+  local metric = pandoc.utils.stringify(args[2])
+  if not ledger then ledger = load_ledger() end
+  if not ledger then return missing("results.tsv missing") end
+  local hit = ledger[id .. "\t" .. metric]
+  if not hit then return missing("result " .. metric .. " missing for " .. id) end
+  if hit[2] ~= "" then return pandoc.Str(hit[1] .. " " .. hit[2]) end
+  return pandoc.Str(hit[1])
 end
 
 return {

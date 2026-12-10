@@ -11,6 +11,7 @@
   lb.py events [--open]                      Event list
   lb.py trace-stats [--session DIR]          Statistics from the mechanical trace
   lb.py book [--format pdf|html] [--no-render]  Render the book: part = month, chapter = week, section = day
+  lb.py report add FILE [--entries IDS] [--date D] [--replaces ID]  Frozen copy of a report in the notebook
   lb.py commit ENTRY... -F MSG [--ledger]    Commit named entries/paths (private index, lock, push)
   lb.py protect                              Write the protection manifest (MAINTAINER ONLY)
   lb.py preflight                            Check readiness for unattended runs
@@ -26,6 +27,7 @@ import collections
 import datetime as dt
 import getpass
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -119,6 +121,54 @@ def cmd_new(lb: C.LB, a) -> None:
     (d / C.ENTRY_FILE).write_text(text)
     shutil.copy(C.template(lb, "analysis.py"), d / "analysis.py")
     print(lb.rel(d / C.ENTRY_FILE))
+
+
+# --------------------------------------------------------------------------- report
+
+def cmd_report(lb: C.LB, a) -> None:
+    """`report add FILE`: store a frozen copy of a report (Markdown or Quarto text) in the notebook. The file in
+    the project stays the working copy; the notebook copy is immutable (checked like a closed entry) and appears in
+    the book under its day, marked as a report. A later version is added again with `--replaces <report id>`."""
+    src = Path(a.file).resolve()
+    if not src.is_file():
+        die(f"{a.file} is not a file")
+    if src.suffix.lower() not in (".md", ".qmd", ".txt"):
+        die("only Markdown/Quarto/plain-text reports can be added (.md, .qmd, .txt)")
+    raw = src.read_bytes()
+    text = raw.decode("utf-8", errors="replace")
+    _, body, has_fm = C.parse_frontmatter(text)
+    if not has_fm:
+        body = text
+    first = re.search(r"^#\s+(.+?)\s*$", body, re.M)
+    title = a.title or (first.group(1) if first else src.stem.replace("_", " "))
+    date = a.date or C.today()
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", date):
+        die("--date must be YYYY-MM-DD")
+    rid = f"{date}_{slugify(a.slug or src.stem)}"
+    d = lb.reports_dir / rid
+    if d.exists():
+        die(f"{lb.rel(d)} already exists (reports are frozen; choose --slug, or add a new version with --replaces)")
+    entries = [e for e in (a.entries or "").replace(",", " ").split() if e]
+    for e in entries:
+        if not (lb.entries_dir / e).is_dir():
+            die(f"entry {e} does not exist")
+    if a.replaces and not (lb.reports_dir / a.replaces / C.REPORT_FILE).is_file():
+        die(f"report {a.replaces} does not exist")
+    try:
+        source = src.relative_to(lb.root).as_posix()
+    except ValueError:
+        source = str(src)
+    images = [m for m in REL_LINK_RE.findall(body) if re.search(r"\.(png|pdf|svg|jpe?g|gif)$", m[1], re.I)]
+    fm = ["---", f"title: {json.dumps(title, ensure_ascii=False)}", f"id: {rid}", f"date: {date}", "kind: report",
+          f"source: {json.dumps(source, ensure_ascii=False)}", f"source_sha256: {hashlib.sha256(raw).hexdigest()}",
+          f'added: "{C.now_iso()}"', f"entries: [{', '.join(entries)}]",
+          f"replaces: {json.dumps(a.replaces or '')}", "---", ""]
+    d.mkdir(parents=True)
+    (d / C.REPORT_FILE).write_text("\n".join(fm) + body.lstrip("\n"))
+    print(lb.rel(d / C.REPORT_FILE))
+    if images:
+        print(f"NOTE: {len(images)} relative image link(s) were not copied; they will not show in the book: "
+              + ", ".join(m[1] for m in images[:5]), file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- close
@@ -448,6 +498,13 @@ def write_overview(lb: C.LB) -> None:
         lines.append(f"| {fm.get('title', e.parent.name)} | {fmt_time(opened)} | {fmt_time(closed) if closed else '–'} | "
                      f"{fm.get('status', '')} | {fm.get('verdict', '')} | {', '.join(fm.get('runs') or [])} | "
                      f"{fm.get('reviewed_by') or '–'} |")
+    reports = C.report_documents(lb)
+    if reports:
+        lines += ["", "## Reports", "", "| Report | Date | Source | Based on |", "|---|---|---|---|"]
+        for r in reversed(reports):
+            fm, _, _ = C.parse_frontmatter(r.read_text(errors="replace"))
+            lines.append(f"| {fm.get('title', r.parent.name)} | {fm.get('date', '')} | `{fm.get('source', '')}` | "
+                         f"{', '.join(fm.get('entries') or []) or '–'} |")
     opened = C.open_events(lb)
     lines += ["", f"## Open events ({len(opened)})", ""]
     lines += [f"- {e['id']} ({C.event_label(e['art'])}): {e['detail']}" for e in opened] or ["None."]
@@ -497,6 +554,11 @@ def book_documents(lb: C.LB) -> list[dict]:
             docs.append({"path": p, "fm": fm, "body": body, "day": day, "sort": (day, rank, sd.name),
                          "opened": str(fm.get("start") or ""), "closed": str(fm.get("end") or fm.get("ende") or ""),
                          "from_git": False, "kind": "session"})
+    for p in C.report_documents(lb):
+        fm, body, _ = C.parse_frontmatter(p.read_text(errors="replace"))
+        day = str(fm.get("date") or p.parent.name[:10])[:10]
+        docs.append({"path": p, "fm": fm, "body": body, "day": day, "sort": (day, 4, p.parent.name),
+                     "opened": str(fm.get("added") or ""), "closed": "", "from_git": False, "kind": "report"})
     return sorted(docs, key=lambda d: d["sort"])
 
 
@@ -539,6 +601,14 @@ def doc_block(lb: C.LB, d: dict, gen_dir: Path) -> str:
             meta.append("runs " + ", ".join(fm["runs"]))
         if fm.get("reviewed_by"):
             meta.append(f"reviewed by {fm['reviewed_by']}")
+    elif d["kind"] == "report":
+        title = f"Report: {title}"
+        meta = [f"`{p.parent.name}`", "report (not an experiment entry: no committed hypothesis, numbers typed by hand)",
+                f"source `{fm.get('source', '')}`", f"added {fmt_time(d['opened'])}"]
+        if fm.get("entries"):
+            meta.append("based on " + ", ".join(f"`{e}`" for e in fm["entries"]))
+        if fm.get("replaces"):
+            meta.append(f"replaces `{fm['replaces']}`")
     else:
         meta = [f"`{p.parent.name}/{p.name}`"]
         if d["opened"]:
@@ -558,8 +628,12 @@ def doc_block(lb: C.LB, d: dict, gen_dir: Path) -> str:
                               for r in sorted(rows, key=lambda r: r["erratum"]))
             banner = ("::: {.callout-warning}\n## Errata — read before using this entry\n\n" + items +
                       "\n:::\n\n")
+    if d["kind"] == "entry":
+        reps = C.reports_for_entry(lb, p.parent.name)
+        if reps:
+            banner += "*Summarised in report " + "; ".join(f"`{i}` ({t})" for i, t in reps) + ".*\n\n"
     return (f"### {title}\n\n*" + " · ".join(meta) + "*\n\n" + banner +
-            demote(d["body"], 2, rel_prefix).strip() + "\n")
+            demote(d["body"], 3 if d["kind"] == "report" else 2, rel_prefix).strip() + "\n")
 
 
 def generate_book_sources(lb: C.LB) -> list[tuple[str, list[str]]]:
@@ -802,6 +876,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--evidence", default="", help="what shows it (code line, run, data, calculation)")
     p.add_argument("--reason", default="", help="confirm/withdraw: one-line reason")
     p.add_argument("--by", default="", help="who records it (default: user name)")
+    p = sub.add_parser("report", help="store a frozen copy of a report in the notebook (add)")
+    p.add_argument("action", choices=["add"])
+    p.add_argument("file", help="the report (.md, .qmd, .txt); it stays where it is")
+    p.add_argument("--title", "--titel", dest="title", help="default: first level-1 heading, else the file name")
+    p.add_argument("--slug", help="default: the file name")
+    p.add_argument("--date", help="day the report belongs to, YYYY-MM-DD (default: today)")
+    p.add_argument("--entries", help="entry ids the report is based on (comma or space separated)")
+    p.add_argument("--replaces", help="id of the earlier report copy that this version replaces")
     p = sub.add_parser("check", aliases=["pruefe"], help="run all checks (as the Stop hook does)")
     p.add_argument("--all", "--alle", dest="all", action="store_true", help="check all documents, not only changed ones")
     p.add_argument("--since", metavar="DATE", help="apply the entry lint rules (figure extension, TeX font switches) "
@@ -845,7 +927,7 @@ def main() -> None:
     lb = C.LB(root)
     {"new": cmd_new, "close": cmd_close, "session": cmd_session, "run": cmd_run, "result": cmd_result, "check": cmd_check,
      "erratum": cmd_erratum, "events": cmd_events, "trace-stats": cmd_trace, "book": cmd_book,
-     "protect": cmd_protect, "preflight": cmd_preflight, "commit": cmd_commit}[cmd](lb, a)
+     "protect": cmd_protect, "preflight": cmd_preflight, "commit": cmd_commit, "report": cmd_report}[cmd](lb, a)
 
 
 if __name__ == "__main__":

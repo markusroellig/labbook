@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- Reports as a third document kind: `lb.py report add FILE [--title T] [--slug S] [--date D] [--entries IDS]
+  [--replaces ID]` stores a frozen copy of a report (`.md`, `.qmd`, `.txt`) in `reports/<date>_<slug>/report.qmd`
+  (`berichte/` in a legacy notebook) with its source path, SHA-256 and the entries it is based on. The file in the
+  project stays the working copy. The book shows the report under its day after the entries, marked as a report
+  (no committed hypothesis, numbers typed by hand), and each named entry gets a line "Summarised in report ...";
+  the overview lists the reports. A committed report must not change (check failure "Report modified"); a later
+  version is added with `--replaces`. Reports are not rendered or linted by the check. Relative image links of the
+  source are not copied (the command says so). See docs/REPORTS.md.
 - Errata ledger (`errata.tsv`, protected and append-only) and `lb.py erratum add|confirm|withdraw`: a statement
   in a closed entry that later turns out to be wrong is recorded without editing the entry, and the correction is
   shown wherever the original is read — a warning box in the book, a notice attached by the PostToolUse hook when
@@ -34,6 +42,11 @@
   longer trigger xelatex; a changed figure now does; a missing output file forces a render.
 
 ### Fixed
+- Shortcode `result`: the ledger was read and split once per shortcode, so the render time grew with ledger size
+  times shortcode count (a book with 31 000 result shortcodes on a 72 000-line ledger: hours). It is now read once per
+  pandoc process; one entry with 715 shortcodes renders in 9 s instead of 6.5 min, output byte-identical. The
+  shortcode file is part of the render key: after the upgrade the maintainer refreshes the protection manifest and
+  runs `lb.py check --no-render` once, otherwise the next check re-renders every document.
 - `lb.py result --value -7e-05`: negative values in exponent notation were taken for an option by
   argparse's narrow negative-number matcher; the `result` subparser now accepts them (`--value=X` keeps
   working).
